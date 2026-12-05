@@ -1,7 +1,6 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
-const { runMigration } = require('./db/migration');
 const userRoutes = require('./routes/user.route');
 
 const app = express();
@@ -18,9 +17,6 @@ app.get('/', (req, res) => {
 
 // API routes
 app.use('/api/users', userRoutes);
-
-// Auto-migrate DB schema if needed
-runMigration();
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module) {

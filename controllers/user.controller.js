@@ -1,63 +1,40 @@
-const pool = require('../db/connection');
+const { readUsers, writeUsers } = require('../db/user-store');
+
+function normalizeUser(user) {
+  return {
+    ...user,
+    generation: String(user.student_id || '').substring(0, 2),
+  };
+}
 
 exports.getAllUsers = async (req, res) => {
-  try {
-    const result = await pool.query(
-      'SELECT id, username, student_id, LEFT(student_id, 2) AS generation, email, major, gender, age, photo, line_url, facebook_url, instagram_url FROM users WHERE visible=true ORDER BY id DESC'
-    );
-    res.json(result.rows);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
+  const users = readUsers()
+    .filter((user) => user.visible !== false)
+    .reverse()
+    .map(normalizeUser);
+  res.json(users);
 };
 
 exports.searchUsers = async (req, res) => {
   const { keyword, gender, major, age, gen } = req.query;
-  try {
-    let query = 'SELECT id, username, email, major, gender, age, LEFT(student_id, 2) AS generation, photo, bio, skills, line_url, facebook_url, instagram_url FROM users WHERE visible=true';
-    const params = [];
-
-    if (keyword) {
-      params.push(`%${keyword}%`);
-      query += ` AND (LOWER(username) LIKE LOWER($${params.length}) OR LOWER(bio) LIKE LOWER($${params.length}))`;
-    }
-    if (gender) {
-      params.push(gender);
-      query += ` AND gender=$${params.length}`;
-    }
-    if (major) {
-      params.push(major);
-      query += ` AND major=$${params.length}`;
-    }
-    if (age) {
-      params.push(age);
-      query += ` AND age=$${params.length}`;
-    }
-    if (gen) {
-      params.push(gen);
-      query += ` AND LEFT(student_id, 2) = $${params.length}`;
-    }
-
-    query += ' ORDER BY id DESC';
-    const result = await pool.query(query, params);
-    res.json(result.rows);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
+  const needle = keyword ? keyword.toLowerCase() : '';
+  const users = readUsers()
+    .filter((user) => user.visible !== false)
+    .filter((user) => !needle || `${user.username || ''} ${user.bio || ''}`.toLowerCase().includes(needle))
+    .filter((user) => !gender || user.gender === gender)
+    .filter((user) => !major || user.major === major)
+    .filter((user) => !age || String(user.age) === String(age))
+    .filter((user) => !gen || String(user.student_id || '').startsWith(gen))
+    .reverse()
+    .map(normalizeUser);
+  res.json(users);
 };
 
 exports.getUserById = async (req, res) => {
   const { id } = req.params;
-  try {
-    const result = await pool.query(
-      'SELECT id, username, student_id, LEFT(student_id, 2) AS generation, email, major, gender, age, photo, bio, skills, visible, line_url, facebook_url, instagram_url FROM users WHERE id=$1',
-      [id]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ message: 'User not found' });
-    res.json(result.rows[0]);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
+  const user = readUsers().find((item) => String(item.id) === String(id));
+  if (!user) return res.status(404).json({ message: 'User not found' });
+  res.json(normalizeUser(user));
 };
 
 exports.addUser = async (req, res) => {
@@ -66,18 +43,35 @@ exports.addUser = async (req, res) => {
   if (!password) return res.status(400).json({ message: 'Missing password' });
   if (!student_id) return res.status(400).json({ message: 'Missing student_id' });
   if (!gender) return res.status(400).json({ message: 'Missing gender' });
-
-  try {
-    const result = await pool.query(
-      `INSERT INTO users (id, username, student_id, password, email, major, gender, age, photo, visible, line_url, facebook_url, instagram_url)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-      [student_id, username, student_id, password, email, major, gender, age, photo || 'default.png', true, line_url || '', facebook_url || '', instagram_url || '']
-    );
-    res.status(201).json({ success: true, user: result.rows[0] });
-  } catch (err) {
-    if (err.code === '23505') return res.status(400).json({ success: false, message: 'Username หรือ Email ถูกใช้แล้ว' });
-    res.status(500).json({ success: false, message: err.message });
+  const users = readUsers();
+  const duplicate = users.find((user) =>
+    user.username === username ||
+    (email && user.email && user.email.toLowerCase() === email.toLowerCase()) ||
+    String(user.student_id) === String(student_id)
+  );
+  if (duplicate) {
+    return res.status(400).json({ success: false, message: 'Username, รหัสนักศึกษา หรือ Email ถูกใช้แล้ว' });
   }
+  const user = normalizeUser({
+    id: student_id,
+    username,
+    student_id,
+    password,
+    email,
+    major,
+    gender,
+    age,
+    photo: photo || 'default.png',
+    bio: '',
+    skills: '[]',
+    visible: true,
+    line_url: line_url || '',
+    facebook_url: facebook_url || '',
+    instagram_url: instagram_url || '',
+  });
+  users.push(user);
+  writeUsers(users);
+  res.status(201).json({ success: true, user });
 };
 
 exports.loginUser = async (req, res) => {
@@ -97,77 +91,59 @@ exports.loginUser = async (req, res) => {
     });
   }
 
-  try {
-    const userExist = await pool.query('SELECT * FROM users WHERE email=$1', [email]);
-    if (userExist.rows.length === 0) return res.status(401).json({ success: false, message: 'ไม่พบอีเมลนี้ในระบบ' });
-
-    const user = userExist.rows[0];
-    if (user.password !== password) return res.status(401).json({ success: false, message: 'รหัสไม่ถูกต้อง' });
-
-    res.json({ success: true, user });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
+  const user = readUsers().find((item) => item.email && item.email.toLowerCase() === String(email).toLowerCase());
+  if (!user) return res.status(401).json({ success: false, message: 'ไม่พบอีเมลนี้ในระบบ' });
+  if (user.password !== password) return res.status(401).json({ success: false, message: 'รหัสไม่ถูกต้อง' });
+  res.json({ success: true, user: normalizeUser(user) });
 };
 
 exports.updateUser = async (req, res) => {
   const { id } = req.params;
   const { username, student_id, password, email, major, gender, age, photo, bio, skills, line_url, facebook_url, instagram_url } = req.body;
-
-  try {
-    const result = await pool.query(
-      `UPDATE users SET username=$1, student_id=$2, password=$3, email=$4, major=$5, gender=$6, age=$7, photo=$8, bio=$9, skills=$10, line_url=$11, facebook_url=$12, instagram_url=$13
-       WHERE id=$14 RETURNING *`,
-      [username, student_id, password, email, major, gender, age, photo, bio, skills || '[]', line_url || '', facebook_url || '', instagram_url || '', id]
-    );
-
-    if (result.rows.length === 0) return res.status(404).json({ message: 'User not found' });
-    res.json({ success: true, user: result.rows[0] });
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
+  const users = readUsers();
+  const index = users.findIndex((user) => String(user.id) === String(id));
+  if (index === -1) return res.status(404).json({ message: 'User not found' });
+  users[index] = normalizeUser({
+    ...users[index],
+    ...(username !== undefined && { username }),
+    ...(student_id !== undefined && { student_id }),
+    ...(password !== undefined && { password }),
+    ...(email !== undefined && { email }),
+    ...(major !== undefined && { major }),
+    ...(gender !== undefined && { gender }),
+    ...(age !== undefined && { age }),
+    ...(photo !== undefined && { photo }),
+    ...(bio !== undefined && { bio }),
+    ...(skills !== undefined && { skills }),
+    ...(line_url !== undefined && { line_url }),
+    ...(facebook_url !== undefined && { facebook_url }),
+    ...(instagram_url !== undefined && { instagram_url }),
+  });
+  writeUsers(users);
+  res.json({ success: true, user: users[index] });
 };
 
 exports.setUserVisibility = async (req, res) => {
   const { id } = req.params;
   const { visible } = req.body;
-
-  try {
-    const result = await pool.query(
-      'UPDATE users SET visible=$1 WHERE id=$2 RETURNING *',
-      [visible !== undefined ? visible : true, id]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ message: 'User not found' });
-    res.json({ success: true, user: result.rows[0] });
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
+  const users = readUsers();
+  const index = users.findIndex((user) => String(user.id) === String(id));
+  if (index === -1) return res.status(404).json({ message: 'User not found' });
+  users[index].visible = visible !== undefined ? visible : true;
+  writeUsers(users);
+  res.json({ success: true, user: normalizeUser(users[index]) });
 };
 
 exports.getAllUsersAdmin = async (req, res) => {
-  try {
-    const result = await pool.query(
-      'SELECT id, username, student_id, LEFT(student_id, 2) AS generation, email, major, gender, age, photo, visible, line_url, facebook_url, instagram_url FROM users ORDER BY id DESC',
-    );
-    res.json(result.rows);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
+  res.json(readUsers().reverse().map(normalizeUser));
 };
 
 exports.deleteUser = async (req, res) => {
   const { id } = req.params;
-  try {
-    const result = await pool.query(
-      'DELETE FROM users WHERE id=$1 RETURNING *',
-      [id],
-    );
-    if (result.rows.length === 0)
-      return res
-        .status(404)
-        .json({ success: false, message: 'User not found' });
-    res.json({ success: true, message: 'User deleted successfully' });
-  } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
-  }
+  const users = readUsers();
+  const index = users.findIndex((user) => String(user.id) === String(id));
+  if (index === -1) return res.status(404).json({ success: false, message: 'User not found' });
+  users.splice(index, 1);
+  writeUsers(users);
+  res.json({ success: true, message: 'User deleted successfully' });
 };
